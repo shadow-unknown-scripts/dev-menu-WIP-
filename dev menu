@@ -1,0 +1,699 @@
+if (typeof document === 'undefined' || typeof window === 'undefined') {
+  try {
+    if (typeof WScript !== 'undefined' && typeof WScript.Echo === 'function') {
+      WScript.Echo('animal-company-dev-menu.js must be loaded from animal-company-dev-menu.html in a browser, not directly in Windows Script Host.');
+      WScript.Quit();
+    }
+  } catch (err) {}
+}
+
+var STORAGE_KEY = 'animal-company-dev-menu-state-v1';
+var OFFICIAL_MAPS = [
+  'Hub',
+  'Arena Map',
+  'Asteroid Belt',
+  'Backlots',
+  'Basement',
+  'Carnival Teaser',
+  'Caves',
+  "Chicken's Maze",
+  'Circus',
+  'Credits',
+  'Dam (Map)',
+  'Daycare',
+  'Drainstorm Pipe',
+  'Drama',
+  'Eden',
+  'Fish Tank',
+  'Fishing Pond',
+  'Forest',
+  'Graveyard',
+  'Haunted Mansion',
+  'Hell',
+  'Hot tub',
+  'Jump Rope',
+  'Lab',
+  'Lost Valley',
+  'Maps',
+  'Mega Caves',
+  'Megalodon Cave',
+  'Megalodon Lake',
+  'Mine Field',
+  'Mines (Map)',
+  'Moon',
+  'Mountains',
+  'Office',
+  'Office Basement',
+  'Office Parkour',
+  'OG World V2',
+  'Reactor',
+  'Sandbox',
+  'Secret Spawn',
+  'Secret Stash Area',
+  'Sewers',
+  'Spawn',
+  'Tech Tree',
+  'The Backrooms',
+  'The Foundation',
+  'The Planetarium',
+  'UFO',
+  'World V1'
+];
+var defaultState = {
+  coins: 5000,
+  maps: ['Hub'],
+  currentMap: 'Hub',
+  ammo: '∞',
+  monsters: 3,
+  items: 12,
+  spawnedItems: [],
+  customization: 2,
+  itemStyles: {},
+  flightPosition: { x: 0, y: 0 },
+  cosmetics: ['basic', 'seasonal', 'premium'],
+  adminCosmetics: false,
+  flying: false,
+  vrMode: false,
+  compactMode: false,
+  autoCorrect: true,
+  unlocks: ['survival', 'crafting', 'multiplayer']
+};
+
+var state = loadState();
+var logMessages = [];
+var flightOffsetX = 0;
+var flightOffsetY = 0;
+var activeFlightKeys = {};
+var joystickState = { active: false, pointerId: null, x: 0, y: 0 };
+var menuDragActive = false;
+var menuDragPointerId = null;
+var menuDragStartX = 0;
+var menuDragStartY = 0;
+var menuStartLeft = 0;
+var menuStartTop = 0;
+
+function cloneDefaultState() {
+  var out = {};
+  for (var key in defaultState) {
+    if (defaultState.hasOwnProperty(key)) {
+      var value = defaultState[key];
+      if (Object.prototype.toString.call(value) === '[object Array]') {
+        out[key] = value.slice();
+      } else if (Object.prototype.toString.call(value) === '[object Object]') {
+        out[key] = {};
+        for (var prop in value) {
+          if (value.hasOwnProperty(prop)) {
+            out[key][prop] = value[prop];
+          }
+        }
+      } else {
+        out[key] = value;
+      }
+    }
+  }
+  return out;
+}
+
+function loadState() {
+  try {
+    var saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      var parsed = JSON.parse(saved);
+      var merged = cloneDefaultState();
+      for (var k in parsed) {
+        if (parsed.hasOwnProperty(k)) {
+          merged[k] = parsed[k];
+        }
+      }
+      return merged;
+    }
+    return cloneDefaultState();
+  } catch (error) {
+    if (typeof console !== 'undefined' && console.warn) {
+      console.warn('Unable to load state', error);
+    }
+    return cloneDefaultState();
+  }
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (err) {}
+}
+
+function pushLog(message) {
+  logMessages.unshift(message);
+  logMessages = logMessages.slice(0, 8);
+  var logEl = document.getElementById('log');
+  if (logEl) {
+    logEl.textContent = logMessages.join('\n');
+  }
+}
+
+function updateFlyButtonLabel() {
+  var flyButton = document.querySelector('[data-action="fly"]');
+  if (flyButton) {
+    flyButton.textContent = state.flying ? 'Fly Mode: ON' : 'Fly Mode: OFF';
+  }
+}
+
+function updateAutoCorrectButtonLabel() {
+  var autoCorrectButton = document.querySelector('[data-action="toggleAutoCorrect"]');
+  if (autoCorrectButton) {
+    autoCorrectButton.textContent = state.autoCorrect ? 'Auto-Correct: ON' : 'Auto-Correct: OFF';
+  }
+}
+
+function updateVrModeButtonLabel() {
+  var vrModeButton = document.querySelector('[data-action="toggleVrMode"]');
+  if (vrModeButton) {
+    vrModeButton.textContent = state.vrMode ? 'VR Mode: ON' : 'VR Mode: OFF';
+  }
+}
+
+function normalizeMapKey(value) {
+  return value ? value.toString().toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+}
+
+function updateCompactModeButtonLabel() {
+  var compactButton = document.querySelector('[data-action="toggleCompactMode"]');
+  if (compactButton) {
+    compactButton.textContent = state.compactMode ? 'Compact Menu: ON' : 'Compact Menu: OFF';
+  }
+}
+
+function updateMenuCompactClass() {
+  var menuEl = document.getElementById('menu');
+  if (menuEl) {
+    if (state.compactMode) {
+      menuEl.classList.add('compact');
+    } else {
+      menuEl.classList.remove('compact');
+    }
+  }
+}
+
+function findBestMapName(input, mapList) {
+  var normalizedTarget = normalizeMapKey(input);
+  if (!normalizedTarget) {
+    return '';
+  }
+  var bestMatch = '';
+  var bestScore = Infinity;
+  for (var i = 0; i < mapList.length; i++) {
+    var mapName = mapList[i];
+    var normalizedMap = normalizeMapKey(mapName);
+    if (!normalizedMap) {
+      continue;
+    }
+    if (normalizedMap === normalizedTarget) {
+      return mapName;
+    }
+    if (normalizedMap.indexOf(normalizedTarget) === 0 || normalizedTarget.indexOf(normalizedMap) === 0) {
+      return mapName;
+    }
+    var score = levenshteinDistance(normalizedTarget, normalizedMap);
+    if (score < bestScore) {
+      bestScore = score;
+      bestMatch = mapName;
+    }
+  }
+  return bestMatch;
+}
+
+function levenshteinDistance(a, b) {
+  var matrix = [];
+  var i;
+  for (i = 0; i <= b.length; i++) {
+    matrix[i] = [i];
+  }
+  var j;
+  for (j = 0; j <= a.length; j++) {
+    matrix[0][j] = j;
+  }
+  for (i = 1; i <= b.length; i++) {
+    for (j = 1; j <= a.length; j++) {
+      if (b.charAt(i - 1) === a.charAt(j - 1)) {
+        matrix[i][j] = matrix[i - 1][j - 1];
+      } else {
+        matrix[i][j] = Math.min(matrix[i - 1][j] + 1, matrix[i][j - 1] + 1, matrix[i - 1][j - 1] + 1);
+      }
+    }
+  }
+  return matrix[b.length][a.length];
+}
+
+function renderStats() {
+  var stats = document.getElementById('stats');
+  if (!stats) {
+    updateFlyButtonLabel();
+    return;
+  }
+  var rows = [
+    ['Coins', state.coins],
+    ['Current Map', state.currentMap || 'Unknown'],
+    ['Ammo', state.ammo],
+    ['Maps', state.maps.length],
+    ['Monsters', state.monsters],
+    ['Items', state.items],
+    ['Spawned Items', state.spawnedItems.length],
+    ['Customization', state.customization],
+    ['Styled Items', Object.keys(state.itemStyles).length],
+    ['Flight Position', 'x:' + (state.flightPosition && typeof state.flightPosition.x !== 'undefined' ? state.flightPosition.x.toFixed(1) : '0') + ' y:' + (state.flightPosition && typeof state.flightPosition.y !== 'undefined' ? state.flightPosition.y.toFixed(1) : '0')],
+    ['Cosmetics', state.cosmetics.length + (state.adminCosmetics ? ' + Admin' : '')],
+    ['VR Mode', state.vrMode ? 'ON' : 'OFF'],
+    ['Flight', state.flying ? 'ON' : 'OFF'],
+    ['Auto-Correct', state.autoCorrect ? 'ON' : 'OFF'],
+    ['Unlocks', state.unlocks.length]
+  ];
+  var html = '';
+  for (var i = 0; i < rows.length; i++) {
+    html += '<div class="stat">' +
+      '<span>' + rows[i][0] + '</span>' +
+      '<strong>' + rows[i][1] + '</strong>' +
+      '</div>';
+  }
+  stats.innerHTML = html;
+  updateFlyButtonLabel();
+  updateAutoCorrectButtonLabel();
+  updateVrModeButtonLabel();
+  updateCompactModeButtonLabel();
+  updateMenuCompactClass();
+}
+
+function resetJoystick () {
+  joystickState = { active: false, pointerId: null, x: 0, y: 0 };
+  var handle = document.getElementById('joystick-handle');
+  var joystick = document.getElementById('joystick');
+  if (handle) {
+    handle.style.transform = 'translate(-50%, -50%)';
+  }
+  if (joystick) {
+    joystick.classList.remove('active');
+  }
+}
+
+function updateJoystickPosition(clientX, clientY) {
+  var joystick = document.getElementById('joystick');
+  var handle = document.getElementById('joystick-handle');
+  if (!joystick || !handle) return;
+  var rect = joystick.getBoundingClientRect();
+  var centerX = rect.left + rect.width / 2;
+  var centerY = rect.top + rect.height / 2;
+  var dx = Math.max(-1, Math.min(1, (clientX - centerX) / (rect.width / 2)));
+  var dy = Math.max(-1, Math.min(1, (clientY - centerY) / (rect.height / 2)));
+  joystickState.x = dx;
+  joystickState.y = dy;
+  var handleX = dx * 38;
+  var handleY = dy * 38;
+  handle.style.transform = 'translate(calc(-50% + ' + handleX + 'px), calc(-50% + ' + handleY + 'px))';
+}
+
+function applyAction(action) {
+  switch (action) {
+    case 'coins':
+      state.coins += 5000;
+      pushLog('Added 5000 Company Coins.');
+      break;
+    case 'map':
+      state.maps.push('Map ' + (state.maps.length + 1));
+      pushLog('Unlocked a new map.');
+      break;
+    case 'monster':
+      state.monsters += 1;
+      pushLog('Spawned an extra monster.');
+      break;
+    case 'item':
+      state.items += 3;
+      pushLog('Spawned craft items.');
+      break;
+    case 'custom':
+      state.customization += 1;
+      pushLog('Unlocked more customization options.');
+      break;
+    case 'unlockAllCosmetics':
+      if (!state.adminCosmetics) {
+        state.cosmetics = ['basic', 'seasonal', 'premium', 'event', 'legendary', 'admin'];
+        state.adminCosmetics = true;
+        if (state.unlocks.indexOf('admin-cosmetics') === -1) {
+          state.unlocks.push('admin-cosmetics');
+        }
+        pushLog('All cosmetics unlocked, including admin cosmetics.');
+      } else {
+        pushLog('Admin cosmetics are already unlocked.');
+      }
+      break;
+    case 'styleItem':
+      var styleTargetInput = document.getElementById('style-item-target');
+      var desiredColorInput = document.getElementById('style-item-color');
+      var desiredSizeInput = document.getElementById('style-item-size');
+      var styleName = styleTargetInput ? styleTargetInput.value.trim() : '';
+      var styleColor = desiredColorInput ? desiredColorInput.value.trim() : '';
+      var styleSizeRaw = desiredSizeInput ? desiredSizeInput.value.trim() : '';
+      if (!styleName) {
+        pushLog('Enter an item name to style.');
+        break;
+      }
+      if (!styleColor && !styleSizeRaw) {
+        pushLog('Enter a color or size to apply.');
+        break;
+      }
+      var styleSize = parseFloat(styleSizeRaw);
+      state.itemStyles[styleName] = state.itemStyles[styleName] || { color: '', size: null };
+      if (styleColor) {
+        state.itemStyles[styleName].color = styleColor;
+      }
+      if (!isNaN(styleSize)) {
+        state.itemStyles[styleName].size = styleSize;
+      }
+      pushLog('Styled ' + styleName + (styleColor ? ' with color ' + styleColor : '') + (styleSizeRaw ? ' and size ' + styleSizeRaw : '') + '.');
+      break;
+    case 'shoot':
+      state.ammo = '∞';
+      pushLog('Weapon fired with infinite ammo.');
+      break;
+    case 'spawnSpecial':
+      var itemInput = document.getElementById('spawn-item-target');
+      var spawnName = itemInput ? itemInput.value.trim() : '';
+      if (!spawnName) {
+        pushLog('Enter an item name to spawn.');
+        break;
+      }
+      var normalized = spawnName.toLowerCase();
+      if (state.spawnedItems.indexOf(spawnName) === -1) {
+        state.spawnedItems.push(spawnName);
+      }
+      pushLog('Spawned special item: ' + spawnName + '.');
+      break;
+    case 'spawnBlackCrates':
+      for (var i = 0; i < 3; i++) {
+        state.spawnedItems.push('Black Crate');
+      }
+      state.items += 3;
+      pushLog('Spawned 3 Black Crates.');
+      break;
+    case 'teleport':
+      var targetInput = document.getElementById('teleport-target');
+      var targetMap = targetInput ? targetInput.value.trim() : '';
+      if (!targetMap) {
+        pushLog('Enter a map name to teleport.');
+        break;
+      }
+      if (state.autoCorrect) {
+        var correctedMap = findBestMapName(targetMap, OFFICIAL_MAPS);
+        if (!correctedMap) {
+          correctedMap = findBestMapName(targetMap, state.maps);
+        }
+        if (correctedMap) {
+          if (normalizeMapKey(correctedMap) !== normalizeMapKey(targetMap)) {
+            pushLog('Auto-corrected teleport target to ' + correctedMap + '.');
+          }
+          targetMap = correctedMap;
+        }
+      }
+      if (targetMap.toLowerCase() === (state.currentMap || '').toLowerCase()) {
+        pushLog('Already on ' + targetMap + '.');
+        break;
+      }
+      if (state.maps.indexOf(targetMap) === -1) {
+        state.maps.push(targetMap);
+      }
+      state.currentMap = targetMap;
+      pushLog('Teleported to ' + targetMap + '.');
+      break;
+    case 'toggleVrMode':
+      state.vrMode = !state.vrMode;
+      if (!state.vrMode) {
+        state.flying = false;
+        resetJoystick();
+      }
+      pushLog('VR mode ' + (state.vrMode ? 'enabled' : 'disabled') + '.');
+      break;
+    case 'applyMenu':
+      state.flying = state.flying;
+      updateMenuCompactClass();
+      updateFlyButtonLabel();
+      updateVrModeButtonLabel();
+      updateAutoCorrectButtonLabel();
+      updateCompactModeButtonLabel();
+      var menuEl = document.getElementById('menu');
+      if (menuEl && menuEl.classList.contains('hidden')) {
+        menuEl.classList.remove('hidden');
+      }
+      saveState();
+      renderStats();
+      pushLog('Menu applied and ready.');
+      break;
+    case 'toggleCompactMode':
+      state.compactMode = !state.compactMode;
+      updateMenuCompactClass();
+      pushLog('Compact menu ' + (state.compactMode ? 'enabled' : 'disabled') + '.');
+      break;
+    case 'toggleAutoCorrect':
+      state.autoCorrect = !state.autoCorrect;
+      pushLog('Teleport auto-correct turned ' + (state.autoCorrect ? 'ON' : 'OFF') + '.');
+      break;
+    case 'fly':
+      state.flying = !state.flying;
+      activeFlightKeys = {};
+      resetJoystick();
+      if (!state.flying) {
+        flightOffsetX = 0;
+        flightOffsetY = 0;
+        var menuEl = document.getElementById('menu');
+        if (menuEl) {
+          menuEl.style.transform = 'translate(0px, 0px)';
+        }
+      }
+      pushLog(state.flying ? 'Flight mode enabled. Use the joystick or WASD.' : 'Flight mode disabled.');
+      break;
+    case 'reset':
+      state = cloneDefaultState();
+      state.spawnedItems = [];
+      logMessages = [];
+      activeFlightKeys = {};
+      resetJoystick();
+      flightOffsetX = 0;
+      flightOffsetY = 0;
+      var menuReset = document.getElementById('menu');
+      if (menuReset) {
+        menuReset.style.transform = 'translate(0px, 0px)';
+      }
+      pushLog('State reset.');
+      break;
+  }
+  saveState();
+  renderStats();
+}
+
+function updateFlightMotion() {
+  if (state.flying) {
+    var speed = 7;
+    var axisX = joystickState.active ? joystickState.x : 0;
+    var axisY = joystickState.active ? joystickState.y : 0;
+    if (activeFlightKeys['KeyW']) axisY -= 1;
+    if (activeFlightKeys['KeyS']) axisY += 1;
+    if (activeFlightKeys['KeyA']) axisX -= 1;
+    if (activeFlightKeys['KeyD']) axisX += 1;
+    if (activeFlightKeys['Space']) axisY -= 1;
+    if (activeFlightKeys['ShiftLeft'] || activeFlightKeys['ShiftRight']) axisY += 1;
+    state.flightPosition.x += axisX * speed;
+    state.flightPosition.y += axisY * speed;
+  }
+  requestAnimationFrame(updateFlightMotion);
+}
+
+function init() {
+  renderStats();
+  pushLog('Meta Quest / VR dev menu ready.');
+  var actionButtons = document.querySelectorAll('[data-action]');
+  for (var i = 0; i < actionButtons.length; i++) {
+    (function (button) {
+      button.addEventListener('click', function () {
+        applyAction(button.getAttribute('data-action'));
+      });
+    })(actionButtons[i]);
+  }
+  var toggleButton = document.getElementById('toggle');
+  if (toggleButton) {
+    toggleButton.addEventListener('click', function () {
+      var menuEl = document.getElementById('menu');
+      if (menuEl) {
+        if (menuEl.classList.contains('hidden')) {
+          menuEl.classList.remove('hidden');
+        } else {
+          menuEl.classList.add('hidden');
+        }
+      }
+    });
+  }
+  var menuEl = document.getElementById('menu');
+  var headerEl = document.querySelector('.header');
+  if (menuEl) {
+    var rect = menuEl.getBoundingClientRect();
+    menuEl.style.left = rect.left + 'px';
+    menuEl.style.top = rect.top + 'px';
+    menuEl.style.transform = 'perspective(900px) rotateX(2deg)';
+  }
+  if (headerEl && menuEl) {
+    headerEl.addEventListener('pointerdown', function (event) {
+      if (event.target.closest('button') || event.target.closest('input')) {
+        return;
+      }
+      menuDragActive = true;
+      menuDragPointerId = event.pointerId;
+      menuDragStartX = event.clientX;
+      menuDragStartY = event.clientY;
+      var rect2 = menuEl.getBoundingClientRect();
+      menuStartLeft = rect2.left;
+      menuStartTop = rect2.top;
+      headerEl.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    });
+    headerEl.addEventListener('pointermove', function (event) {
+      if (!menuDragActive || menuDragPointerId !== event.pointerId) return;
+      var dx = event.clientX - menuDragStartX;
+      var dy = event.clientY - menuDragStartY;
+      menuEl.style.left = (menuStartLeft + dx) + 'px';
+      menuEl.style.top = (menuStartTop + dy) + 'px';
+    });
+    headerEl.addEventListener('pointerup', function (event) {
+      if (menuDragPointerId === event.pointerId) {
+        menuDragActive = false;
+        menuDragPointerId = null;
+      }
+    });
+    headerEl.addEventListener('pointercancel', function () {
+      menuDragActive = false;
+      menuDragPointerId = null;
+    });
+  }
+  var joystick = document.getElementById('joystick');
+  if (joystick) {
+    joystick.addEventListener('pointerdown', function (event) {
+      if (state.vrMode) {
+        state.flying = !state.flying;
+        activeFlightKeys = {};
+        if (state.flying) {
+          joystickState.active = true;
+          joystickState.pointerId = event.pointerId;
+          joystick.classList.add('active');
+          joystick.setPointerCapture(event.pointerId);
+          updateJoystickPosition(event.clientX, event.clientY);
+        } else {
+          resetJoystick();
+          flightOffsetX = 0;
+          flightOffsetY = 0;
+          var menuEl = document.getElementById('menu');
+          if (menuEl) {
+            menuEl.style.transform = 'translate(0px, 0px)';
+          }
+        }
+        pushLog('Flight ' + (state.flying ? 'enabled' : 'disabled') + ' via VR joystick press.');
+        saveState();
+        renderStats();
+        return;
+      }
+      if (!state.flying) return;
+      joystickState.active = true;
+      joystickState.pointerId = event.pointerId;
+      joystick.classList.add('active');
+      joystick.setPointerCapture(event.pointerId);
+      updateJoystickPosition(event.clientX, event.clientY);
+    });
+    joystick.addEventListener('pointermove', function (event) {
+      if (joystickState.active && joystickState.pointerId === event.pointerId) {
+        updateJoystickPosition(event.clientX, event.clientY);
+      }
+    });
+    joystick.addEventListener('pointerup', function (event) {
+      if (joystickState.pointerId === event.pointerId) {
+        resetJoystick();
+      }
+    });
+    joystick.addEventListener('pointercancel', function () {
+      resetJoystick();
+    });
+  }
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Shift') {
+      event.preventDefault();
+      var menuEl = document.getElementById('menu');
+      if (menuEl) {
+        if (menuEl.classList.contains('hidden')) {
+          menuEl.classList.remove('hidden');
+        } else {
+          menuEl.classList.add('hidden');
+        }
+      }
+      return;
+    }
+    if (event.key === 'Control') {
+      event.preventDefault();
+      var colorPicker = document.getElementById('style-item-color');
+      if (colorPicker) {
+        if (document.activeElement === colorPicker) {
+          colorPicker.blur();
+          pushLog('Color wheel deselected.');
+        } else {
+          colorPicker.focus();
+          pushLog('Color wheel selected.');
+        }
+      }
+      return;
+    }
+    if (event.ctrlKey && event.shiftKey && event.key && event.key.toLowerCase() === 'd') {
+      event.preventDefault();
+      var menuEl = document.getElementById('menu');
+      if (menuEl) {
+        if (menuEl.classList.contains('hidden')) {
+          menuEl.classList.remove('hidden');
+        } else {
+          menuEl.classList.add('hidden');
+        }
+      }
+    }
+    if (event.code === 'Minus' || event.code === 'NumpadSubtract') {
+      event.preventDefault();
+      state.flying = !state.flying;
+      if (!state.flying) {
+        var menuEl = document.getElementById('menu');
+        if (menuEl) {
+          menuEl.style.transform = 'translate(0px, 0px)';
+        }
+        flightOffsetX = 0;
+        flightOffsetY = 0;
+      }
+      pushLog(state.flying ? 'Flight toggled ON via minus key.' : 'Flight toggled OFF via minus key.');
+      saveState();
+      renderStats();
+    }
+    if (state.flying) {
+      var codes = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight'];
+      for (var idx = 0; idx < codes.length; idx++) {
+        if (codes[idx] === event.code) {
+          event.preventDefault();
+          break;
+        }
+      }
+      activeFlightKeys[event.code] = true;
+    }
+  });
+  document.addEventListener('keyup', function (event) {
+    delete activeFlightKeys[event.code];
+  });
+  resetJoystick();
+  requestAnimationFrame(updateFlightMotion);
+  if (typeof window !== 'undefined') {
+    window.animalCompanyDevMenu = {
+      state: function () { return state; },
+      applyAction: applyAction,
+      toggleFly: function () { applyAction('fly'); },
+      toggleVrMode: function () { applyAction('toggleVrMode'); },
+      shootWeapon: function () { applyAction('shoot'); }
+    };
+  }
+}
+
+init();
